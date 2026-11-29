@@ -335,6 +335,11 @@ Theia 확장은 TypeScript로 작성한다. Python 쪽은 `sidecar/` 아래에�
     팩을 못 쓰면 예전처럼 인스턴스 모드에서 고름. [모드 확인]: 팩이 클라이언트 전용으로 표시한 모드는 권하지 않고, 팩에 없는 인스턴스 모드는
     MOD-101(기본으로 안 고름).
   - 시험: `tests/test_server_tools.py`(mrpack 서버 파일·다시 적용 안 함·EULA 안 풂, CurseForge 서버 팩 zip, 가져올 때 기억).
+- **Claude 로그인**(사용자 요청 2026-11-29 "클로드 로그인창 연결되도록, CLI 쓰게"): 앱에 든 Claude Code CLI
+  (`@anthropic-ai/claude-agent-sdk-<os>-<arch>[-musl]/claude(.exe)`, LauncherService `claudeCli`)의 `claude auth login` 을 앱 안 터미널에서 실행
+  (명령 "Claude 로그인"·Claude 패널 툴바 [로그인]·상태 표시줄 "Claude: 로그인 필요" 클릭). 상태는 `claude auth status --json`
+  (`loggedIn`·`authMethod`, 바이너리 소스와 실제 실행으로 확인) — 켤 때 한 번, 로그인 중 4초마다, 터미널을 닫을 때. "Claude 로그아웃"·"Claude 로그인 상태 확인".
+  로그인 정보는 Claude 패널(Agent SDK)이 쓰는 것과 같은 곳이라 따로 연결할 것 없음.
 ### M9. 패키징 (내 PC용)
 - electron-builder로 Windows 설치 파일 또는 압축 실행판을 만든다. **배포하지 않는다** — 개인 사용 전용.
 - 서명이 없어서 SmartScreen 경고가 뜨는 건 그대로 둔다.

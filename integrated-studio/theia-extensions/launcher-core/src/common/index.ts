@@ -114,6 +114,15 @@ export interface LauncherClient {
     onSidecarNotification(method: string, params: unknown): void;
 }
 
+export interface ClaudeAuthStatus {
+    /** CLI 를 찾았는지 */
+    cli: boolean;
+    loggedIn: boolean;
+    /** 계정(이메일·로그인 방식 등) 한 줄 설명 */
+    detail?: string;
+    error?: string;
+}
+
 export const LauncherService = Symbol('LauncherService');
 export interface LauncherService {
     /** 사이드카 JSON-RPC 메서드 호출 */
@@ -121,6 +130,10 @@ export interface LauncherService {
     status(): Promise<SidecarStatus>;
     /** 앱에 함께 들어 있는 Claude Agent SDK의 cli.js 경로(없으면 undefined) */
     bundledClaudeSdkCli(): Promise<string | undefined>;
+    /** 앱에 함께 들어 있는 Claude Code CLI 실행 파일(claude.exe) 경로 — 로그인(claude auth login)용 */
+    claudeCli(): Promise<string | undefined>;
+    /** claude auth status --json 결과(로그인 여부) */
+    claudeAuthStatus(): Promise<ClaudeAuthStatus>;
     setClient(client: LauncherClient | undefined): void;
 }
 

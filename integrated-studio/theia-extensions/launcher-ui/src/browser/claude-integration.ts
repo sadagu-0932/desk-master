@@ -8,8 +8,9 @@ import { Command, CommandContribution, CommandRegistry, CommandService } from '@
 import { MessageService } from '@theia/core/lib/common/message-service';
 import { PreferenceService, PreferenceScope } from '@theia/core/lib/common/preferences';
 import { ChatService } from '@theia/ai-chat/lib/common/chat-service';
+import { TerminalService } from '@theia/terminal/lib/browser/base/terminal-service';
 import { InstanceManager } from 'integrated-studio-launcher-core/lib/browser';
-import { LauncherService, TaskCommandIds, WorkMode } from 'integrated-studio-launcher-core/lib/common';
+import { ClaudeAuthStatus, LauncherService, TaskCommandIds, WorkMode } from 'integrated-studio-launcher-core/lib/common';
 
 const CATEGORY = '통합 작업실';
 const CHAT_VIEW_ID = 'chat-view-widget';
@@ -28,6 +29,9 @@ export namespace ClaudeCommands {
     export const OPEN: Command = { id: 'studio.claude.open', category: CATEGORY, label: 'Claude 패널 열기' };
     export const APPLY_RELOAD: Command = { id: TaskCommandIds.CLAUDE_APPLY_RELOAD, category: CATEGORY, label: 'Claude 변경 적용 후 /reload', iconClass: 'codicon codicon-check-all' };
     export const WORK_MODE: Command = { id: TaskCommandIds.CLAUDE_WORK_MODE, category: CATEGORY, label: 'Claude 작업 종류 바꾸기' };
+    export const LOGIN: Command = { id: 'studio.claude.login', category: CATEGORY, label: 'Claude 로그인' };
+    export const LOGOUT: Command = { id: 'studio.claude.logout', category: CATEGORY, label: 'Claude 로그아웃' };
+    export const AUTH_STATUS: Command = { id: 'studio.claude.authStatus', category: CATEGORY, label: 'Claude 로그인 상태 확인' };
 }
 
 /**
@@ -45,8 +49,10 @@ export class ClaudeIntegration implements FrontendApplicationContribution, Comma
     @inject(CommandService) protected readonly commands: CommandService;
     @inject(MessageService) protected readonly messages: MessageService;
     @inject(ChatService) protected readonly chat: ChatService;
+    @inject(TerminalService) protected readonly terminals: TerminalService;
 
     protected sdkFound: boolean | undefined;
+    protected auth: ClaudeAuthStatus | undefined;
 
     async onStart(): Promise<void> {
         this.manager.onDidChange(() => this.updateStatus());
@@ -64,6 +70,73 @@ export class ClaudeIntegration implements FrontendApplicationContribution, Comma
             await this.preferences.set(DEFAULT_AGENT_PREF, 'ClaudeCode', PreferenceScope.User);
         }
         this.updateStatus();
+        this.refreshAuth(false).catch(() => undefined);   // 켤 때 한 번: 로그인 안 돼 있으면 상태 표시줄에 '로그인 필요'
+    }
+
+    /** claude auth status --json (앱에 든 Claude Code CLI). quiet=false 면 결과를 알림으로 */
+    protected async refreshAuth(show: boolean): Promise<ClaudeAuthStatus> {
+        const st = await this.launcher.claudeAuthStatus();
+        this.auth = st;
+        this.updateStatus();
+        if (show) {
+            if (st.loggedIn) {
+                this.messages.info(`Claude 에 로그인돼 있습니다${st.detail ? ` (${st.detail})` : ''}.`);
+            } else if (!st.cli) {
+                this.messages.warn(st.error ?? 'Claude Code CLI 를 찾지 못했습니다.');
+            } else {
+                const login = '로그인';
+                if (await this.messages.warn(`Claude 에 로그인돼 있지 않습니다.${st.error ? ` (${st.error})` : ''}`, login) === login) {
+                    await this.login();
+                }
+            }
+        }
+        return st;
+    }
+
+    /**
+     * 로그인(사용자 요청 2026-11-29 "클로드 로그인창 연결되도록, CLI 쓰게"): 앱에 든 Claude Code CLI 의 `claude auth login` 을
+     * 앱 안 터미널에서 실행 — 브라우저에서 로그인하거나 터미널에 코드를 붙여 넣는다. 로그인 정보는 Claude 패널(Agent SDK)이 쓰는 것과 같은 곳.
+     * 터미널이 닫히면 상태를 다시 확인한다.
+     */
+    protected async login(): Promise<void> {
+        const cli = await this.launcher.claudeCli();
+        if (!cli) {
+            this.messages.warn('앱에 들어 있는 Claude Code CLI 를 찾지 못했습니다. 앱을 다시 설치해 주세요.');
+            return;
+        }
+        const term = await this.terminals.newTerminal({
+            title: 'Claude 로그인', shellPath: cli, shellArgs: ['auth', 'login'], destroyTermOnClose: true, useServerTitle: false,
+        });
+        await term.start();
+        this.terminals.open(term, { mode: 'activate' });
+        this.messages.info('터미널의 안내를 따라 브라우저에서 로그인해 주세요(코드를 붙여 넣으라고 하면 터미널에 붙여 넣기). 끝나면 터미널을 닫아도 됩니다.');
+        const poll = window.setInterval(() => {
+            this.refreshAuth(false).then(st => {
+                if (st.loggedIn) {
+                    window.clearInterval(poll);
+                    this.messages.info(`Claude 에 로그인했습니다${st.detail ? ` (${st.detail})` : ''}. Claude 패널에서 바로 쓸 수 있습니다.`);
+                }
+            }).catch(() => undefined);
+        }, 4000);
+        term.onTerminalDidClose(() => {
+            window.clearInterval(poll);
+            this.refreshAuth(false).catch(() => undefined);
+        });
+        window.setTimeout(() => window.clearInterval(poll), 15 * 60_000);
+    }
+
+    protected async logout(): Promise<void> {
+        const cli = await this.launcher.claudeCli();
+        if (!cli) {
+            return;
+        }
+        const term = await this.terminals.newTerminal({
+            title: 'Claude 로그아웃', shellPath: cli, shellArgs: ['auth', 'logout'], destroyTermOnClose: true, useServerTitle: false,
+        });
+        await term.start();
+        this.terminals.open(term, { mode: 'reveal' });
+        term.onTerminalDidClose(() => this.refreshAuth(false).catch(() => undefined));
+        window.setTimeout(() => this.refreshAuth(false).catch(() => undefined), 3000);
     }
 
     protected modeOf(id: WorkMode | undefined) {
@@ -73,14 +146,18 @@ export class ClaudeIntegration implements FrontendApplicationContribution, Comma
     protected updateStatus(): void {
         const inst = this.manager.workspaceInstance;
         const mode = this.modeOf(inst?.workMode);
+        const needLogin = this.auth?.cli && !this.auth.loggedIn;
         this.statusBar.setElement('studio-claude', {
-            text: this.sdkFound === false ? '$(warning) Claude: SDK 없음' : `$(sparkle) Claude: ${inst ? mode.label : '대기 중'}`,
+            text: this.sdkFound === false ? '$(warning) Claude: SDK 없음'
+                : needLogin ? '$(account) Claude: 로그인 필요' : `$(sparkle) Claude: ${inst ? mode.label : '대기 중'}`,
             tooltip: this.sdkFound === false
                 ? 'Claude Agent SDK를 찾지 못했습니다. npm install 을 다시 실행하거나 설정에서 경로를 지정하세요.'
-                : inst ? `작업 폴더: ${inst.path}\n클릭해서 작업 종류 바꾸기` : '인스턴스를 작업실에서 열면 그 폴더에서 Claude가 작업합니다.',
+                : needLogin ? '클릭해서 Claude 에 로그인(앱 안 터미널에서 claude auth login)'
+                    : (inst ? `작업 폴더: ${inst.path}\n클릭해서 작업 종류 바꾸기` : '인스턴스를 작업실에서 열면 그 폴더에서 Claude가 작업합니다.')
+                    + (this.auth?.loggedIn ? `\nClaude 로그인됨${this.auth.detail ? `: ${this.auth.detail}` : ''}` : ''),
             alignment: StatusBarAlignment.RIGHT,
             priority: 200,
-            command: inst ? ClaudeCommands.WORK_MODE.id : ClaudeCommands.OPEN.id,
+            command: needLogin ? ClaudeCommands.LOGIN.id : inst ? ClaudeCommands.WORK_MODE.id : ClaudeCommands.OPEN.id,
         });
     }
 
@@ -94,6 +171,9 @@ export class ClaudeIntegration implements FrontendApplicationContribution, Comma
             }
         });
         registry.registerCommand(ClaudeCommands.WORK_MODE, { execute: () => this.pickMode() });
+        registry.registerCommand(ClaudeCommands.LOGIN, { execute: () => this.login() });
+        registry.registerCommand(ClaudeCommands.LOGOUT, { execute: () => this.logout() });
+        registry.registerCommand(ClaudeCommands.AUTH_STATUS, { execute: () => this.refreshAuth(true) });
         registry.registerCommand(ClaudeCommands.APPLY_RELOAD, {
             execute: () => this.applyAndReload(),
             isVisible: (w?: Widget) => !w || w.id === CHAT_VIEW_ID,
@@ -101,6 +181,14 @@ export class ClaudeIntegration implements FrontendApplicationContribution, Comma
     }
 
     registerToolbarItems(registry: TabBarToolbarRegistry): void {
+        registry.registerItem({
+            id: 'studio.claude.login.toolbar',
+            command: ClaudeCommands.LOGIN.id,
+            text: '$(account) 로그인',
+            tooltip: 'Claude 로그인(앱에 든 Claude Code CLI 로)',
+            isVisible: (w: Widget) => w.id === CHAT_VIEW_ID && !!this.auth?.cli && !this.auth.loggedIn,
+            priority: -1,
+        });
         registry.registerItem({
             id: 'studio.claude.workMode.toolbar',
             command: ClaudeCommands.WORK_MODE.id,

@@ -1,10 +1,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
 import { ContainerModule, inject, injectable } from '@theia/core/shared/inversify';
 import { ConnectionHandler, RpcConnectionHandler } from '@theia/core/lib/common/messaging';
 import { BackendApplicationContribution } from '@theia/core/lib/node/backend-application';
-import { LAUNCHER_SERVICE_PATH, LauncherClient, LauncherService, SidecarStatus } from '../common/index.js';
+import { ClaudeAuthStatus, LAUNCHER_SERVICE_PATH, LauncherClient, LauncherService, SidecarStatus } from '../common/index.js';
 import { SidecarProcess } from './sidecar-process.js';
 
 /** 창(연결)마다 하나. 사이드카 프로세스는 앱 전체에서 하나를 같이 쓴다. */
@@ -51,6 +52,48 @@ class LauncherServiceImpl implements LauncherService {
             dir = parent;
         }
         return undefined;
+    }
+
+    /**
+     * Claude Code CLI 실행 파일: SDK 옆의 플랫폼 패키지 @anthropic-ai/claude-agent-sdk-<os>-<arch>[-musl]/claude(.exe).
+     * (SDK 0.3.x 는 네이티브 claude 를 실행한다. 이 CLI 에 `auth login|status|logout` 이 있다 — 로그인 정보는 SDK 가 쓰는 것과 같은 곳)
+     */
+    async claudeCli(): Promise<string | undefined> {
+        const sdk = await this.bundledClaudeSdkCli();
+        if (!sdk) {
+            return undefined;
+        }
+        const scope = path.dirname(path.dirname(sdk));          // …/node_modules/@anthropic-ai
+        const exe = process.platform === 'win32' ? 'claude.exe' : 'claude';
+        const os = process.platform === 'win32' ? 'win32' : process.platform;
+        for (const suffix of ['', '-musl']) {
+            const p = path.join(scope, `claude-agent-sdk-${os}-${process.arch}${suffix}`, exe);
+            if (fs.existsSync(p)) {
+                return p;
+            }
+        }
+        return undefined;
+    }
+
+    async claudeAuthStatus(): Promise<ClaudeAuthStatus> {
+        const cli = await this.claudeCli();
+        if (!cli) {
+            return { cli: false, loggedIn: false, error: '앱에 들어 있는 Claude Code CLI 를 찾지 못했습니다.' };
+        }
+        return new Promise(resolve => {
+            execFile(cli, ['auth', 'status', '--json'], { timeout: 20_000, windowsHide: true, env: { ...process.env, NODE_OPTIONS: '' } },
+                (err, stdout, stderr) => {
+                    const text = String(stdout ?? '').trim();
+                    try {
+                        const j = JSON.parse(text.slice(text.indexOf('{')));
+                        const who = [j.email ?? j.account?.email ?? j.emailAddress, j.authMethod ?? j.method ?? j.subscriptionType]
+                            .filter(Boolean).join(' · ');
+                        resolve({ cli: true, loggedIn: !!(j.loggedIn ?? j.logged_in ?? j.authenticated), detail: who || undefined });
+                    } catch {
+                        resolve({ cli: true, loggedIn: false, error: (String(stderr ?? '') || err?.message || text || '상태를 읽지 못했습니다').slice(0, 300) });
+                    }
+                });
+        });
     }
 
     dispose(): void {
